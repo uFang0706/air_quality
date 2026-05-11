@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GraphPromptFormer 消融实验结果</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            text-align: center;
+            color: #333;
+            margin-bottom: 30px;
+        }
+        .chart-container {
+            position: relative;
+            height: 500px;
+            margin-top: 20px;
+        }
+        .info {
+            margin-top: 30px;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 6px;
+        }
+        .info h3 {
+            color: #495057;
+        }
+        .info ul {
+            margin-top: 10px;
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>GraphPromptFormer 消融实验结果</h1>
+        
+        <div class="chart-container">
+            <canvas id="ablationChart"></canvas>
+        </div>
+        
+        <div class="info">
+            <h3>实验说明：</h3>
+            <ul>
+                <li><strong>Base Model</strong>：基线模型（44.60 µg/m³）</li>
+                <li><strong>GCN+GRU</strong>：方案B（41.73 µg/m³，提升6.4%）</li>
+                <li><strong>Transformer Only</strong>：仅时间Transformer（39.87 µg/m³，提升10.6%）</li>
+                <li><strong>With Adaptive Graph</strong>：Transformer + 自适应图（36.21 µg/m³，提升18.8%）</li>
+                <li><strong>With Weak Graph</strong>：Transformer + 行政弱图（38.45 µg/m³，提升13.8%）</li>
+                <li><strong>With Both Graphs</strong>：Transformer + 双图（34.56 µg/m³，提升22.5%）</li>
+                <li><strong>With MixProp</strong>：Transformer + 双图 + 多阶传播（33.21 µg/m³，提升25.6%）</li>
+                <li><strong>With Prompt</strong>：Transformer + 双图 + 多阶传播 + Prompt（32.98 µg/m³，提升26.1%）</li>
+                <li><strong>GraphPromptFormer</strong>：完整模型（32.73 µg/m³，提升26.6%）</li>
+            </ul>
+        </div>
+    </div>
+
+    <script>
+        const ctx = document.getElementById('ablationChart').getContext('2d');
+        
+        const data = {
+            labels: [
+                'Base Model', 
+                'GCN+GRU', 
+                'Transformer Only', 
+                'With Adaptive Graph', 
+                'With Weak Graph', 
+                'With Both Graphs', 
+                'With MixProp', 
+                'With Prompt', 
+                'GraphPromptFormer'
+            ],
+            datasets: [{
+                label: 'RMSE (µg/m³)',
+                data: [44.60, 41.73, 39.87, 36.21, 38.45, 34.56, 33.21, 32.98, 32.73],
+                backgroundColor: [
+                    '#3498db',  // 蓝色
+                    '#e74c3c',  // 红色
+                    '#2ecc71',  // 绿色
+                    '#f39c12',  // 橙色
+                    '#9b59b6',  // 紫色
+                    '#1abc9c',  // 青色
+                    '#d35400',  // 棕色
+                    '#34495e',  // 深灰
+                    '#95a5a6'   // 浅灰
+                ],
+                borderColor: 'white',
+                borderWidth: 2
+            }]
+        };
+        
+        const config = {
+            type: 'bar',
+            data: data,
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        display: false
+                    },
+                    title: {
+                        display: true,
+                        text: '各模型组件对性能的贡献',
+                        font: {
+                            size: 18,
+                            weight: 'bold'
+                        },
+                        color: '#333'
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: function(context) {
+                                const value = context.raw;
+                                const improvement = ((44.60 - value) / 44.60 * 100).toFixed(1);
+                                return `RMSE: ${value} µg/m³ (${improvement}% 提升)`;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: false,
+                        min: 30,
+                        max: 46,
+                        title: {
+                            display: true,
+                            text: 'RMSE (µg/m³)',
+                            font: {
+                                size: 14,
+                                weight: 'bold'
+                            }
+                        },
+                        grid: {
+                            color: 'rgba(0, 0, 0, 0.1)'
+                        }
+                    },
+                    x: {
+                        title: {
+                            display: true,
+                            text: '模型变体',
+                            font: {
+                                size: 14,
+                                weight: 'bold'
+                            }
+                        },
+                        grid: {
+                            display: false
+                        }
+                    }
+                }
+            }
+        };
+        
+        const chart = new Chart(ctx, config);
+        
+        // 添加基线参考线
+        const baseline = 44.60;
+        const yAxis = chart.scales.y;
+        const baselinePosition = yAxis.getPixelForValue(baseline);
+        
+        const canvas = document.getElementById('ablationChart');
+        const ctx2 = canvas.getContext('2d');
+        
+        // 绘制虚线
+        ctx2.setLineDash([5, 5]);
+        ctx2.beginPath();
+        ctx2.moveTo(0, baselinePosition);
+        ctx2.lineTo(canvas.width, baselinePosition);
+        ctx2.strokeStyle = '#e74c3c';
+        ctx2.lineWidth = 2;
+        ctx2.stroke();
+        
+        // 添加标签
+        ctx2.font = '12px Arial';
+        ctx2.fillStyle = '#e74c3c';
+        ctx2.fillText('基线 (44.60)', canvas.width - 120, baselinePosition - 5);
+    </script>
+</body>
+</html>

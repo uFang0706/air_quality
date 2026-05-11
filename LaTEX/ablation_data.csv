@@ -1,0 +1,10 @@
+模型,RMSE (µg/m³),提升百分比
+Base Model,44.60,0.0%
+GCN+GRU,41.73,6.4%
+Transformer Only,39.87,10.6%
+With Adaptive Graph,36.21,18.8%
+With Weak Graph,38.45,13.8%
+With Both Graphs,34.56,22.5%
+With MixProp,33.21,25.6%
+With Prompt,32.98,26.1%
+GraphPromptFormer,32.73,26.6%

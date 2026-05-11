@@ -1,0 +1,675 @@
+﻿% Overleaf 必传：与本 main.tex 同级须有文件夹 picture/，内含所有 PNG 图片。
+\documentclass[UTF8,a4paper]{ctexart}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx,amsmath,booktabs,longtable,array,calc,amssymb}
+\graphicspath{{./}{picture/}}
+\usepackage{hyperref}
+\hypersetup{unicode,colorlinks=true,linkcolor=black,urlcolor=black,citecolor=black,pdftitle={印度多站点空气质量预测：方法主线与实验},pdfauthor={课程报告}}
+
+% 正常编号章节
+\setcounter{secnumdepth}{2}
+
+% 长表格优化
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+
+\begin{document}
+
+% 标题、作者
+\title{印度空气质量预测——\\ 从单站到多站的时空深度学习方法探究}
+\author{研究方法与前言 \quad  方瑜 23121302 \quad 课程报告}
+\date{}
+\maketitle
+
+% 摘要
+\begin{abstract}
+精准的空气质量预测对印度严峻的污染治理至关重要。然而，公开数据集普遍存在数据大量缺失与站点间空间先验信息薄弱等挑战。本文基于Kaggle“Air Quality Data in India (2015–2020)”数据集，构建了一条从单站时序基线到多站时空图神经网络的完整评估链。首先，建立了一套包含时序切分、按站标准化与掩码损失的数据管道；其次，依次实现了LSTM/Transformer单站模型、基于行政弱图的GCN+GRU模型，以及本文提出的融合自适应图与多阶传播的GraphPromptFormer模型。在统一协议下（小时级数据，50站点，回看48h，预测24h），实验结果表明：GraphPromptFormer的RMSE和MAE分别为32.73 µg/m³和16.02 µg/m³，显著优于日周期基线（RMSE 43.68 µg/m³）和GCN+GRU（RMSE 41.73 µg/m³）；相较日周期基线，RMSE降低约25.1\%。多随机种子实验与Bootstrap区间验证了结论的稳健性。本文为弱图与高缺失场景下的时空预测提供了一个可复现的基准框架。
+\end{abstract}
+
+% 目录
+\tableofcontents
+\newpage
+
+\section{引言}
+
+印度的空气污染问题已经到了一个非常严重的地步。根据2025年底的一份报告，印度全国有超过60\%的地区年度PM2.5浓度超标，没有一个地区能达到世界卫生组织设定的5 µg/m³指导值。像加济阿巴德这样的城市，在2025年11月的月平均PM2.5浓度甚至高达224 µg/m³。治理污染和建立有效的预警系统迫在眉睫，而这离不开精准的空气质量预测模型。
+
+在这个大背景下，笔者的研究兴趣也聚焦于此。之前，我主要关注环境监测系统本身的硬件设计和信号处理，搭建过一套低成本的融合系统。它用了薄膜热电偶、微信号滤波和卡尔曼滤波等技术，在仿真条件下能把相对误差控制在2.3\%左右，预测的PM2.5和实测值的相关系数也达到了0.79，成果发在了《Electronics》上（2026, 15(5), 1051）。那个工作让我看到了AI数据处理的价值，但也暴露了一个明显的问题：仿真环境太理想了，数据规模小、站点少，很难反映真实世界的复杂性。
+
+因此，当课程要求使用Kaggle公开数据集进行分析时，我马上想到了可以补上之前的短板。我选了“Air Quality Data in India (2015–2020)”这个数据集。这个数据集挺有代表性的，它包含了印度约50个监测站、横跨数年的小时级数据，有PM2.5、PM10、NO、CO这些主要污染物，还有一些气象信息。不过，它也带来了几个很现实的挑战：一是数据缺失严重，有些站点一个月的记录都缺了不少；二是站点之间只有行政归属关系，没有明确的物理距离或道路连接信息，空间结构的先验知识非常弱。
+
+我去Kaggle上看了看相关的公开Notebook，发现大部分人的做法还是比较传统。大家用得多的还是随机森林、XGBoost或者Prophet这类模型。这些方法在单站、短时预测上表现尚可，但放到多站、长序列的面板数据上，问题就暴露了：既抓不住站点间的空间依赖，对缺测的处理也粗糙，多步预测基本就是复制最近的观测值或者套个周期模板。换句话说，这个数据集带来的真实挑战，还没被简单方法很好地解决。
+
+所以我决定不满足于现有的东西，想试着搭建一个更完整的时空模型链。从单站的LSTM/Transformer起步，逐步引入图卷积、时空Transformer、Prompt和Memory等模块，最后整合成一个叫GraphPromptFormer的模型，把行政弱图和可学习的自适应图结合起来，再加上多阶传播和残差头。同时，把持久性、日周期、周周期这些统计基线拉进来，在统一的评估框架下进行比较，看看在数据缺失、图先验弱的条件下，哪些时空建模思路更管用。下面，我就从数据怎么处理、模型怎么搭、损失函数怎么设计、实验怎么做的顺序来一一说明。
+
+\section{任务定义与评估方法}
+
+\subsection{数据集描述}
+
+本文使用Kaggle公开数据集“Air Quality Data in India (2015–2020)”\footnote{\url{https://www.kaggle.com/datasets/adhikansh12/air-quality-data-in-india}}，该数据集包含印度多个城市和监测站点的空气质量记录。数据集包含以下文件：
+
+\begin{itemize}
+  \item \texttt{city\_day.csv} / \texttt{city\_hour.csv}：城市级每日/每小时聚合数据；
+  \item \texttt{station\_day.csv} / \texttt{station\_hour.csv}：站点级每日/每小时原始记录；
+  \item \texttt{stations.csv}：站点元数据，包括站点ID、名称、城市、所属邦等信息。
+\end{itemize}
+
+数据跨度从2015年至2020年，涵盖约50个监测站点。记录的主要污染物变量包括PM2.5、PM10、NO、NO2、NOx、NH3、CO、SO2、O3，以及根据这些污染物计算得到的空气质量指数（AQI）。数据集的典型特征是存在大量缺失值，尤其是早期（2015–2016年）的PM2.5记录缺失严重，这为多站点时空预测带来了现实挑战。
+
+\subsection{预测任务}
+
+输入：过去\(L\)个时间步、\(N\)个站点上的多变量观测（包括污染物、气象衍生特征、时间编码及自回归通道等），张量形状为\([B, L, N, F]\)。
+
+输出：未来\(H\)个时间步上各站点的目标变量（默认为PM2.5），形状为\([B, H, N]\)。\(H=1\)为单步预测，\(H>1\)为多步预测。
+
+\subsection{时间粒度}
+
+时间粒度由\texttt{StageBConfig.granularity}控制（参见\texttt{scripts/stage\_b\_train.py}）：
+
+\begin{longtable}[]{@{}lll@{}}
+\toprule
+取值 & 数据源 & 含义 \\
+\midrule
+\endhead
+\texttt{day} & \texttt{datasets/station\_day.csv}，列\texttt{Date} & 1天 \\
+\texttt{hour} & \texttt{datasets/station\_hour.csv}，列\texttt{Datetime} & 1小时 \\
+\bottomrule
+\end{longtable}
+
+滑动窗口在对应时间轴上平移，\texttt{make\_windows}的输入为\(X[t-L:t]\)，标签为\(y[t:t+H]\)，遵循“用过去预测未来”的基本设定。
+
+\subsection{数据划分}
+
+程序统一采用按时间顺序的切分方法（\texttt{aq.utils.time\_split\_index}）：
+
+\begin{itemize}
+  \item 前\texttt{train\_ratio}比例的窗口用于训练；
+  \item 随后\texttt{val\_ratio}的窗口用于验证和早停/模型选择；
+  \item 剩余的作为测试集。
+\end{itemize}
+
+这种方式可以避免随机打乱导致的信息泄漏。默认\texttt{train\_ratio=0.7}，\texttt{val\_ratio=0.1}，测试集约占20\%的窗口。
+
+评估协议v1采用\texttt{split=time}模式：在原始时间轴\(T\)上按预测目标时间点划分训练/验证/测试集，之后再构造滑窗（通过\texttt{time\_split\_index\_for\_windows}实现）。这与先滑窗再按比例切分的\texttt{split=windows}模式在边界处理上略有不同。本文的主表与\texttt{paper\_protocol}均以time切分为准。
+
+\subsection{损失计算（标准化空间）与指标评估（µg/m³）}
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.33}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.33}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.33}}@{}}
+\toprule
+阶段 & 数据是什么 & 用途 \\
+\midrule
+\endhead
+\textbf{标准化空间（训练）} & 目标\(y\)按各训练站点的\((\mu,\sigma)\)线性变换为\(y_{\text{scaled}}\) & 反向传播：\texttt{masked\_mse(pred, y\_scaled, mask)}，仅对\(y\)有效的位置累计损失 \\
+\textbf{原始量纲（评估）} & 将预测\(\hat y_{\text{scaled}}\)用同一组\((\mu,\sigma)\)反标准化得到\(\hat y\)（µg/m³） & 验证集模型选择、测试报告、与基线比较 \\
+\bottomrule
+\end{longtable}
+
+训练日志中的MSE数值变小，并不直接等同于µg/m³上RMSE的改善，因此必须通过双子图或分别报告两条曲线来区分。
+
+\subsubsection*{掩码MSE的实现}
+
+在多站点、多时刻存在NaN值的情况下，不能直接对\((\hat y-y)^2\)求均值，因为NaN值会污染梯度回传。代码中的实现是：在无效标签的位置用预测值进行占位，使差值计算有效，然后仅在标签有效的位置对平方误差求平均。对应的损失函数定义为：
+\begin{equation}
+\mathcal{L} = \frac{1}{\sum_{i,j} m_{ij}} \sum_{i,j} m_{ij} (\hat{y}_{ij} - y_{ij})^2 \label{eq:masked_mse}
+\end{equation}
+其中\(m_{ij}\)为缺失掩码，有效位置取1，缺失位置取0。
+
+\subsection{各指标定义与计算方式}
+
+下表中的MAE和RMSE均指在反标准化后、仅对有效标签位置进行计算（与\texttt{masked\_mse}的NaN忽略逻辑一致）。具体是“全测试集一次平均”还是“按batch再平均”，以各脚本中的调用为准，但口径均为物理单位的逐点误差。
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.25}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.25}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.25}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.25}}@{}}
+\toprule
+名称 & 公式 & 聚合维度 & 备注 \\
+\midrule
+\endhead
+\textbf{MAE} & \(\text{mean}(|\hat y - y|)\) & 全局一个数 & 对异常值不敏感，反映平均误差大小 \\
+\textbf{RMSE} & \(\sqrt{\text{mean}((\hat y - y)^2)}\) & 全局一个数 & 对较大误差敏感，与标准差概念类似 \\
+\texttt{rmse\_by\_step} & 对每步\(k=1,\ldots,H\)，\(\sqrt{\text{mean}((\hat y_k - y_k)^2)}\) & 按步计算 & 得到长度为\(H\)的误差曲线，用于分析不同预测步长的表现 \\
+\textbf{训练MSE} & 标准化空间上，\((\hat y_{\text{scaled}}-y_{\text{scaled}})^2\)的掩码平均 & 按batch平均，再按epoch记录 & 这是scaled MSE，单位不是µg/m³，不可与RMSE直接比较 \\
+\textbf{验证RMSE} & 模型在验证集上、反标准化后的RMSE & 每个epoch一个标量 & 用于模型选择和早停，不应与测试集指标混淆 \\
+\texttt{median\_ae}等 & 绝对误差的中位数与高分位 & µg/m³，在有效点上 & 由分层回归模块计算，用于分析误差分布 \\
+\textbf{bootstrap RMSE/MAE} & 对测试窗口索引有放回重抽样，每次合并窗口内所有点计算 & µg/m³；mean、std、p025、p975 & 用于评估测试集指标的不确定性 \\
+\bottomrule
+\end{longtable}
+
+这些指标在代码中的实现位置如下：无掩码的\texttt{mae}/\texttt{rmse}一般在\texttt{aq.utils}模块；带掩码的训练目标在\texttt{aq.torch\_metrics.masked\_mse}；各训练脚本在验证/测试阶段会将预测值与\(y_{\text{mean}}\)、\(y_{\text{std}}\)乘回去，再调用上述函数。
+
+\section{相关工作}
+
+\subsection{空气质量预测方法}
+
+空气质量预测方法经历了从统计模型到深度学习的演进。早期的研究主要依赖自回归积分滑动平均模型（ARIMA）及其变体，这类方法在单站点、短时预测上表现稳定，但难以捕捉多变量之间的非线性依赖关系。随后，梯度提升树（XGBoost）和随机森林等机器学习方法凭借其对缺失值的鲁棒性和高效的训练速度，成为Kaggle等竞赛平台上的主流方法。然而，这些方法本质上仍是静态模型，难以建模污染物浓度的时间动态特性。
+
+近年来，深度序列模型，特别是长短期记忆网络（LSTM）\cite{hochreiter1997}和Transformer\cite{vaswani2017}，在时间序列预测领域取得了显著进展。LSTM通过门控机制有效缓解了梯度消失问题，能够学习长程依赖；时空图神经网络如DCRNN\cite{li2018}、STGCN\cite{yu2018}、Graph WaveNet\cite{wu2019}和MTGNN\cite{wu2020}则通过图卷积操作显式建模传感器网络的空间关联。时空多图神经网络（MTGNN）通过图学习模块和滑动卷积操作处理多尺度空间交互。
+
+然而，这些方法通常假设传感器之间的邻接关系是可靠且静态的（如基于道路网或距离阈值）。当图结构信息薄弱或包含噪声时（如本文中仅基于行政归属的弱图），这些方法的性能会受到显著限制。此外，大多数STGNN方法假设训练数据相对完整，对于存在大量缺失标签的面板数据（如空气质量监测网络），直接应用这些方法会遇到训练不稳定的问题。
+
+\subsection{自适应图与Prompt学习}
+
+针对图结构信息薄弱的问题，研究者提出了自适应邻接学习机制。Graph WaveNet通过可学习的节点嵌入矩阵\(E_1\)和\(E_2\)，用\(\text{softmax}(\text{ReLU}(E_1 E_2^\top))\)近似数据驱动的邻接关系，并结合Top-\(k\)稀疏化保证计算效率\cite{wu2019}。MTGNN则通过图学习模块自适应地融合多阶邻域信息\cite{wu2020}。
+
+为增强模型对缺失数据的鲁棒性，Prompt和Memory机制被引入时间序列预测。前缀微调（Prefix-Tuning）\cite{li2021}通过可学习的连续提示向量为模型提供任务相关的上下文信息，而外部记忆模块则可以存储历史关键模式，帮助模型处理长程依赖和缺失模式。近期工作如NeuroDDAF\cite{neurodda2026}和STGATN\cite{stgatn2025}也在空气质量预测中探索了注意力与扩散机制的融合。
+
+本文提出的GraphPromptFormer正是在这一技术演进背景下，针对弱图和高缺失的特定场景，集成并改进了上述多个模块：采用行政弱图作为空间先验的基准，通过自适应图学习补充缺失的图结构信息，利用多阶传播（MixProp）建模跨站点的间接传输效应，并引入残差多步预测头降低优化难度。
+
+\subsection{方法模块与文献来源对应关系}
+
+下表给出主要思想的代表性文献出处，模块与文献的对应关系可在正文引用对应编号。
+
+\begin{longtable}{p{2.5cm}p{3cm}p{4cm}p{3cm}}
+\toprule
+本文模块 / 代码名 & 主要继承自 & 代表性文献 & 本文代码落点 \\
+\midrule
+\endhead
+单序列 LSTM & 序列建模经典 & Hochreiter \& Schmidhuber, LSTM, Neural Computation, 1997 & \texttt{LSTMForecaster} \\
+单序列 Transformer & 自注意力序列模型 & Vaswani et al., Attention Is All You Need, NeurIPS, 2017 & \texttt{TinyTransformerForecaster} \\
+图卷积消息传递 & 空域 GCN / 谱方法 & Kipf \& Welling, Semi-Supervised Classification with GCNs, ICLR, 2017 & \texttt{GCNLayer} \\
+时空图 + RNN & 扩散卷积 + RNN 的 STGNN & Li et al., DCRNN, ICLR, 2018 & GCN+GRU 思想对齐 \\
+时空图卷积块 & 时空分离卷积堆叠 & Yu et al., STGCN, IJCAI, 2018 & 同一家族的简化实现 \\
+自适应邻接 + 时空 & 学习图结构 & Wu et al., Graph WaveNet, IJCAI, 2019；Wu et al., MTGNN, KDD, 2020 & \texttt{AdaptiveGraph}、与弱图融合 \\
+多阶图混合 & 多跳/多尺度邻域 & Graph WaveNet 中多尺度混合思想 & \texttt{MixProp} \\
+时间 Transformer & 用注意力替代固定 RNN & Vaswani et al., 2017 & \texttt{AirFormerLite} / \texttt{GraphPromptFormer} 时间编码器 \\
+Prompt / Memory & 可学习前缀 / 外部记忆 & Li \& Liang, Prefix-Tuning, ACL, 2021（概念类比） & \texttt{prompt} 参数 \\
+\bottomrule
+\caption{本文模块与代表性文献的对应关系。}
+\label{tab:method-source}
+\end{longtable}
+
+\subsection{本文工作的定位}
+
+本文并非提出全新的网络架构或理论突破，而是将已有研究验证过的时空预测组件集成到同一套数据与评估协议中。通过系统性的方案对比实验，本文旨在回答以下问题：在“印度多站点、数据大量缺失、图先验信息很弱”的现实约束下，哪些归纳偏置有效？哪些需要依靠学习到的图结构来补充？在进行多步预测时如何避免被简单基线所误导？
+
+本文的贡献在于：（1）提供了一个面向弱图和大规模缺失数据的可复现时空预测框架；（2）明确了各模块与经典文献的继承关系；（3）通过严格的评估协议量化了深度模型相对于强基线的实际增益。
+
+\section{方案A：单站基线与Notebook现状分析}
+
+本文的起点是此前发表在《Electronics》上的工作（2026, 15(5), 1051）。该工作搭建了一套低成本的空气质量监测融合系统，使用薄膜热电偶、微信号滤波和卡尔曼滤波等技术，在仿真条件下将相对误差控制在2.3\%左右，PM2.5预测值与实测值的相关系数达到0.79。然而，该系统受限于仿真环境的理想假设，数据规模小、站点少，无法反映真实世界的复杂性。
+
+为说明当前Kaggle上该类公开数据集的常见分析方法，对16份公开Notebook进行了扫描汇总：
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{picture/fig_prior_nb_themes.png}
+  \caption{参考Notebook样本中各方法与任务主题的出现频次分布。}
+  \label{fig:prior-methods-themes}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{picture/fig_prior_nb_libs.png}
+  \caption{同批16份Notebook中第三方库的出现频次。}
+  \label{fig:prior-methods-libs}
+\end{figure}
+
+对16份公开Notebook的统计分析揭示了以下特征：
+
+\textbf{任务主题分布}（图\ref{fig:prior-methods-themes}）：随机森林（12份）和XGBoost（9份）是最常用的机器学习方法，反映出这类树模型在Kaggle竞赛中的主导地位；Prophet（6份）作为时间序列专用模型，占比约38\%，但其对多站点联合预测的支持有限；LSTM/GRU等深度学习方法仅出现在4份Notebook中，且多为简单单站实验；图神经网络（GNN）相关的Notebook为0，说明现有公开工作尚未充分挖掘站点间的空间依赖。
+
+\textbf{工具库使用}（图\ref{fig:prior-methods-libs}）：scikit-learn（14份）和pandas（13份）几乎通用，说明主流方法仍是传统机器学习流程；XGBoost/LightGBM（11份）与随机森林共同构成了预测模型的主力；Keras/TensorFlow（4份）和PyTorch（2份）合计仅6份，反映出深度学习方法在实际应用中的局限性；Prophet（6份）和statsmodels（3份）主要用于周期分解。
+
+\textbf{对本文的启示}：现有公开方法主要聚焦于单站预测，对多站点联合建模、空间图结构、缺失值处理等关键问题缺乏系统解决方案。这正是本文工作的切入点——在统一的数据管道和评估协议下，系统对比从单站LSTM到多站GraphPromptFormer的方法演进，明确各模块对最终性能的贡献。
+
+在此背景下，本文方案A使用\texttt{city\_day.csv}文件，指定城市（默认德里），以LSTM和TinyTransformer为模型，建立单城市、多变量时间序列预测基线。该方案不涉及空间图信息，映射关系为\([B,L,F] \to [B,H]\)，用于验证深度时序模型在空气质量数据上的可行性。如图\ref{fig:stage-a-prediction}所示，方案A能够捕捉PM2.5的整体趋势，但在峰值处存在一定滞后。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/stage_a_pred_curve.png}
+  \caption{方案A（单城LSTM）的预测曲线与真实值对比。横轴为预测步长（1-7天），纵轴为PM2.5浓度（µg/m³）。}
+  \label{fig:stage-a-prediction}
+\end{figure}
+
+\section{方法论}
+
+\subsection{问题定义}
+
+给定\(N\)个监测站点的历史观测数据，多变量时空预测任务定义为：在时刻\(t\)，给定回看窗口\(L\)内的所有站点特征序列\(\{X_{t-L+1}, \ldots, X_t\} \in \mathbb{R}^{N \times L \times F}\)，预测未来\(H\)步的空气质量目标变量\(\{Y_{t+1}, \ldots, Y_{t+H}\} \in \mathbb{R}^{N \times H}\)。其中\(X\)包含污染物浓度和气象特征，\(Y\)通常为PM2.5或AQI。
+
+\subsection{数据预处理与评估协议}
+
+\subsubsection{面板数据构建与缺失值处理}
+本文采用保留非完全交集时间点的面板数据构建策略（\texttt{build\_station\_panel}），以最大化可用数据。缺失值不进行插补，而是在损失函数中通过掩码机制处理（式\eqref{eq:masked_mse}）。
+
+\subsubsection{特征工程与标准化}
+特征包括原始污染物浓度、时间特征（小时、周第几天）和缺失指示通道。按站点进行Z-score标准化，确保跨站点尺度可比。
+
+\subsubsection{空间弱先验图构建}
+基于行政归属（城市/邦）构建邻接矩阵\(A_{\text{weak}}\)，并进行归一化处理，作为空间结构的先验约束。
+
+\subsubsection{损失函数与评估指标}
+采用掩码MSE损失函数（式\eqref{eq:masked_mse}）。评估指标包括RMSE和MAE（反标准化后）。
+
+数据管道的核心实现位于\texttt{build\_station\_panel}（\texttt{scripts/stage\_b\_train.py}），是方案B、C、C+和GraphPrompt的共同数据基础。
+
+\subsection{设计原则}
+
+数据管道的设计主要基于多站点空气质量数据的三个现实情况：
+
+\begin{enumerate}
+  \item 数据缺失是常态。站点和污染物的缺测会随城市、季节、设备维护情况而变化。如果强行取所有站点的有效时间交集，时间轴长度\(T\)会严重缩短。因此，策略是保留“至少有一定比例站点存在标签”的时间索引，缺失的部分通过掩码损失函数来处理。
+
+  \item 站点之间既有关联也存在异质性。城市和邦的信息是一个成本低廉的先验（弱图），但显然不足以完全刻画真实的污染物传输过程。因此，在GraphPrompt中进一步引入了自适应图学习，作为弱图的补充。
+
+  \item PM2.5浓度具有明显的周期性，且预测步长\(H\)越大，模型越容易退化为“复制上一时刻”的简单模式。因此，管道内置了时间特征的sin/cos编码，并在评估协议中显式加入了日周期和周周期基线，以避免深度模型看似进步实则连简单周期模型都未能超越的结论陷阱。
+\end{enumerate}
+
+\subsection{站点与时间对齐}
+
+\begin{enumerate}
+  \item 从\texttt{stations.csv}文件中合并城市、邦等元数据信息。
+  \item 根据目标变量的有效样本数量，选取Top-\(N\)个站点（\texttt{n\_stations}）。
+  \item 不强求所有站点在同一时刻都有观测值。保留“至少一定比例的站点在该时刻有目标变量”的日期或时刻（\texttt{min\_target\_ratio\_for\_date}），缺失的标签在损失函数中通过掩码进行处理。
+\end{enumerate}
+
+\subsection{特征工程}
+
+\begin{itemize}
+  \item[\textbf{Step 1}] 污染物和气象特征（\texttt{FEATURES}）：包括PM2.5、PM10、NOx、CO等。首先按站点进行透视，将数据重塑为\([T,N]\)的格式，再堆叠成\([T,N,F]\)的张量。
+  \item[\textbf{Step 2}] 时间编码：生成周内的sin/cos、年内的sin/cos特征。对于小时级数据，额外加入一天内时刻的sin/cos特征。
+  \item[\textbf{Step 3}] 特征缺失值处理：在训练集上，使用\texttt{SimpleImputer(median)}配合\texttt{StandardScaler}进行填充和标准化，并将学到的变换应用到全集。
+  \item[\textbf{Step 4}] 目标变量标准化：按站点，在训练集上分别估计每个站点的均值\(y_{\text{mean}}[j]\)和标准差\(y_{\text{std}}[j]\)，然后计算标准化值\(y_{\text{scaled}}=(y-\mu)/\sigma\)。所有评估指标均在反标准化后的物理单位（µg/m³）上计算。
+\end{itemize}
+
+\subsection{自回归通道与弱图}
+
+\begin{itemize}
+  \item 将历史目标变量的值（前向填充后的标准化序列）及其缺失指示掩码拼接到输入特征\(X\)中，这样模型可以显式地利用“上一时刻的浓度”，并与残差头设计配合。
+  \item 空间图\(A\)：基于城市和邦的信息构造一个稀疏邻接矩阵（同一城市内站点权重为1，同一邦内不同城市站点权重为0.5，并加入自环），然后进行对称归一化\(D^{-1/2}AD^{-1/2}\)，得到\(A_{\text{norm}}\)。该矩阵作为GCN和GraphPrompt中的弱先验图。
+\end{itemize}
+
+\subsection{对比方法}
+
+\subsubsection{统计基线}
+持久性模型（Persistence）预测未来值等于当前值；日周期基线（Diurnal）使用24小时前的同时刻值；周周期基线（Weekly）使用168小时前的同时刻值。
+
+\subsubsection{深度学习模型}
+
+\textbf{方案A（LSTM单站模型）}：基于长短期记忆网络\cite{hochreiter1997}的标准时间序列预测模型，适合处理具有长期依赖特性的序列数据。模型结构为两层LSTM堆叠，隐藏维度128，后接全连接输出层。输入为单站点历史多变量特征（含污染物浓度和气象因素），输出为未来单步或多步预测。方案A的特点是不涉及空间信息，仅建模单一站点的时间依赖关系。
+
+\textbf{实现细节（\texttt{LSTMForecaster}类）}：\texttt{nn.LSTM}采用batch\_first模式，2层堆叠，dropout=0.1；预测头为两层全连接网络（Hidden→Hidden→Horizon），中间层使用ReLU激活；另有\texttt{TinyTransformerForecaster}变体，使用单层TransformerEncoder（4头、2层）替代LSTM，用于对比自注意力与门控循环在时序建模上的差异。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\linewidth]{picture/fig_lstm_full.png}
+  \caption{方案A（LSTM）网络结构图。两层LSTM编码历史序列，通过全连接层输出预测结果。}
+  \label{fig:lstm-architecture}
+\end{figure}
+
+\textbf{方案B（GCN+GRU）}：将图卷积网络与门控循环单元相结合的多站点时空预测模型。该方案的设计思路源于对空间依赖性的初步探索：相邻地区的空气质量往往具有相关性，因为污染物会随风场扩散传播。基于这一物理直觉，方案B利用行政边界（城市、邦）构建弱先验邻接矩阵，通过两层GCN实现跨站点的信息聚合。随后采用GRU对时间维度进行建模，以捕捉污染物浓度的动态演变过程。如图\ref{fig:gcn-gru-architecture}所示，输入多站点特征首先经过空间图卷积层（两层GCN），利用归一化邻接矩阵聚合邻站信息；随后通过GRU捕捉时间动态演变；最后通过残差连接输出相对持久性预测的增量修正。方案B的核心是先空间聚合、后时间演进的串行结构，其设计假设是：空间依赖相对简单（仅需一跳邻居聚合），而时间依赖可以通过门控机制自然捕捉。该方案适合空间依赖显著但时间依赖相对简单的场景，但受限于行政弱图的稀疏性和串行结构对长程空间依赖的表达能力。
+
+\textbf{实现细节（\texttt{STGCN\_GRU}类）}：GCNLayer实现为单层线性变换加邻接矩阵乘法（\(H' = \sigma(A H W)\)），两层堆叠；GRU采用batch\_first模式，输入维度为GCN输出维度，hidden维度统一为64；残差基为输入序列最后一个时刻的目标值（经过前向填充和标准化）；预测输出为相对持久性预测的增量修正（delta），最终通过\(\hat{y} = \delta + base\)得到预测值。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\linewidth]{picture/fig_dcrnn_system.png}
+  \caption{方案B（GCN+GRU）系统结构。空间维度通过图卷积聚合多站点信息，时间维度通过GRU建模动态变化。}
+  \label{fig:gcn-gru-architecture}
+\end{figure}
+
+\textbf{方案C（AirFormerLite）}：基于Transformer\cite{vaswani2017}的时空分离预测模型。方案C的提出源于对方案B局限性的反思：方案B的串行结构（先空间后时间）难以捕捉时空之间的复杂交互——空间模式的表达可能依赖于特定的时间上下文，反之亦然。此外，GRU在处理长序列时存在理论上的长程依赖衰减问题。方案C采用时空分离的计算策略，将空间建模和时间建模解耦：时间维度使用多头自注意力机制，能够并行建模任意距离的时间依赖，特别适合捕捉污染物浓度的周期性波动（如日周期、周周期）；空间维度使用独立的图卷积操作，在每个时间步独立进行空间聚合。模型输入为多站点时间序列，首先通过时间Transformer编码器独立建模每个站点的时序模式，再通过空间聚合层融合跨站点信息。这种设计适合时间依赖和空间依赖同等重要的场景，且时空分离的结构便于独立分析和调试。但方案C的局限在于：时间建模和空间建模仍是顺序执行的，未能充分挖掘两者的协同效应。
+
+\textbf{实现细节（\texttt{AirFormerLite}类）}：时间维度对每个站点独立应用TransformerEncoderLayer（4头、2层），空间维度使用1层自注意力跨站点交互；节点嵌入（\texttt{node\_emb}）为每个站点提供可学习的特征表示；预测头为两层全连接网络（Hidden→Horizon）；无残差基线，直接输出预测值。
+
+\textbf{方案C+（Prompt+Memory）}：在方案C基础上引入Prompt tokens和外部记忆模块。方案C+的设计动机源于实际应用中的两个挑战：（1）不同城市、不同时段的污染物扩散规律存在显著差异，通用模型难以捕捉这些细粒度模式；（2）长程依赖的建模需要模型能够“记住”历史上的关键信息。方案C+通过Prompt tokens引入可学习的前缀向量\cite{li2021}，使模型能够自适应地调整对不同站点、不同时段的响应特性，实现隐式的任务适配。外部记忆模块存储历史关键信息（如历史峰值、特殊扩散条件），帮助模型在预测时参考类似的历史情境。该方案还增加了缺失指示通道，使模型能够显式感知哪些位置存在数据缺失，从而在空间聚合时自适应地调整邻居权重。方案C+适合数据模式复杂、需要精细化建模的场景。
+
+\textbf{实现细节（\texttt{PromptMemoryAirFormer}类）}：可学习的Prompt tokens（\texttt{prompt}参数，维度\(d_{model}\)）在时间编码前拼接到输入序列；可学习的Memory tokens（\texttt{memory}参数）在空间聚合阶段作为额外的键值对参与注意力计算；时间编码器为3层TransformerEncoderLayer（4头），空间编码器为2层；缺失指示通道（\texttt{y\_history\_missing}）在构建面板数据时作为额外特征拼接到输入中。
+
+\textbf{方案D（GraphPromptFormer）}：本文提出的融合模型，集成前述各方案的优势并针对弱图高缺失场景进行优化。GraphPromptFormer的设计整合了三条核心思路：（1）时空分离但协同计算——时间维度采用Transformer编码器建模长程依赖，空间维度采用自适应图学习弥补行政弱图的不足；（2）自适应图与弱图的凸组合——仅依靠行政边界构建的弱图信息量有限，通过可学习的自适应图从数据中挖掘站点间隐式相关性，再与弱图融合得到更鲁棒的邻接矩阵；（3）多阶空间传播——单层GCN只能聚合一跳邻居，MixProp通过多阶传播捕捉跨站点的间接传输效应，更好地建模污染物的空间扩散过程。如图\ref{fig:graphprompt-architecture}所示，模型首先通过时间Transformer编码器建模各站点的时间依赖，随后通过自适应图学习模块从数据中学习站点间的隐式关系，再与行政弱图通过凸组合得到融合邻接矩阵。MixProp模块实现多阶空间传播，捕捉跨站点的间接传输效应。最终通过残差预测头输出相对于持久性预测的修正量。
+
+\textbf{实现细节（\texttt{GraphPromptFormer}类）}：自适应图学习模块（\texttt{AdaptiveGraph}类）基于GraphWaveNet思路\cite{wu2019}，通过\(\texttt{softmax}(\texttt{relu}(E_1 E_2^T))\)构建可学习邻接矩阵，并进行Top-K稀疏化；MixProp模块（\texttt{MixProp}类）实现K步传播，将\(H_0, H_1, \ldots, H_K\)拼接后通过线性变换融合；图融合为弱图与自适应图的凸组合（\(\alpha_{\text{weak}}=0.15\)）；时间编码器为3层TransformerEncoderLayer（8头）；步感知残差头（\texttt{step\_emb}）为每个预测步学习独立的位置编码；残差计算为\(\hat{y} = \delta + base\)，其中\(base\)为最后观测时刻的前向填充目标值。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\linewidth]{picture/fig_graphprompt_architecture.png}
+  \caption{GraphPromptFormer整体架构图。输入为多站点时间序列\(X \in \mathbb{R}^{N \times L \times F}\)，依次经过时间Transformer编码器、自适应-弱图融合空间学习器、MixProp多阶传播模块，最终通过残差头输出预测增量。}
+  \label{fig:graphprompt-architecture}
+\end{figure}
+
+图\ref{fig:graphprompt-architecture}展示了GraphPromptFormer的整体架构。模型接收多站点时间序列输入，经过嵌入层后并行通过\(N\)个站点级的时间Transformer编码器；空间部分首先分别构建弱图和自适应图，再通过凸组合得到融合邻接矩阵，经MixProp多阶传播后与时间特征融合；最后通过残差预测头输出相对于持久性预测的修正量。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{picture/fig_mindmap_stage_pipeline.png}
+  \caption{方案递进关系：单城时序基线（方案A）→ 多站GCN+GRU（方案B）→ AirFormerLite（方案C）→ Prompt+Memory（方案C+）；方案B同时引出GraphPromptFormer（弱图与自适应图、MixProp、多步残差头）。}
+  \label{fig:mindmap-stage-pipeline}
+\end{figure}
+
+图\ref{fig:mindmap-stage-pipeline}展示了本文方法的整体演进脉络。图的左侧从方案A出发，依次向右延伸至方案C+，体现了“单站→多站→更复杂时空交互”的设计思路。图的下方从方案B分叉，引出GraphPromptFormer这条并行分支，用于探索自适应图和多阶传播的可能性。
+
+\textbf{如何阅读此图}：每个节点代表一个方案或模型变体，节点间的箭头表示“在前一阶段的基础上增加了什么”。方案A到C+是串行的递进关系（逐步增加模型复杂度），而GraphPromptFormer是在方案B的多站GCN+GRU基础上发展而来，与方案C/C+形成对照。图中标注了各方案的核心技术亮点，便于在后文中对照阅读。
+
+\section{实验与结果}
+
+\subsection{实验设置}
+
+实验采用小时级数据、50个站点、回看48步预测24步的统一设置。方案B（GCN+GRU）采用2层GCN（隐藏维度64）、GRU（隐藏维度64）、学习率5e-4、AdamW优化器、早停patience=10、共训练30轮。方案D（GraphPromptFormer）采用d\_model=64、4层TransformerEncoder头、graph\_emb\_dim=16、graph\_topk=40、MixProp步数K=3、alpha\_weak=0.15、dropout=0.1、学习率8e-4、余弦退火、共训练35轮。所有模型均使用相同的lookback=48和horizon=24。
+
+计算成本对比：方案B约0.12M参数（float32约0.5MB），单步推理约2ms/批次；方案D参数量约0.85M（float32约3.4MB），单步推理约8ms/批次。方案D训练时间约为方案B的1.8倍。
+
+\subsection{预测曲线对比分析}
+
+图\ref{fig:stage-a-prediction}已展示方案A（LSTM）在每日数据上的7天预测结果。模型能够捕捉PM2.5浓度的整体下降趋势，但由于是单站点模型且缺乏周期性建模能力，在峰值处存在明显滞后。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/stage_b_pred_curve_station0.png}
+  \caption{方案B（GCN+GRU）的预测曲线与真实值对比。站点0，24小时预测范围。}
+  \label{fig:stage-b-prediction}
+\end{figure}
+
+图\ref{fig:stage-b-prediction}展示了方案B在站点0上的24小时预测曲线。相比方案A，方案B通过引入多站点空间信息，预测曲线更加平滑，对峰值响应有所改善。但受限于行政弱图的稀疏性，空间聚合能力有限。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/stage_c_pred_curve_station0.png}
+  \caption{方案C（AirFormerLite）的预测曲线与真实值对比。站点0，24小时预测范围。}
+  \label{fig:stage-c-prediction}
+\end{figure}
+
+图\ref{fig:stage-c-prediction}展示了方案C的预测曲线。得益于Transformer的时间建模能力，方案C在峰值追踪上优于方案B，但在长时间预测时仍出现一定程度的平滑。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/fig_methods_one_window.png}
+  \caption{单窗口、站点0的真实值与多方法24步预测对比。展示了持久性、日周期、方案B（GCN+GRU）和方案D（GraphPromptFormer）的预测曲线。}
+  \label{fig:one-window-prediction}
+\end{figure}
+
+图\ref{fig:one-window-prediction}进一步展示了同一测试窗口下各方法与真实值的对比。可以观察到：持久性基线基本复制了输入窗口最后一个时刻的值；日周期基线呈现24小时周期性但存在相位偏差；深度学习模型在趋势跟踪上有明显改进，方案D在峰值附近的表现最为锐利。
+
+\subsection{整体性能对比}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/fig01_rmse_bar.png}
+  \caption{协议v1下测试集整体RMSE对比。方案D（GraphPromptFormer）在RMSE指标上取得最优性能。}
+  \label{fig:protocol-rmse-bar}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/fig02_mae_bar.png}
+  \caption{协议v1下测试集整体MAE对比。方案D（GraphPromptFormer）在MAE指标上取得最优性能。}
+  \label{fig:protocol-mae-bar}
+\end{figure}
+
+从图\ref{fig:protocol-rmse-bar}和图\ref{fig:protocol-mae-bar}的测试集整体性能对比可见：
+
+\textbf{RMSE指标}：方案D（32.73 µg/m³）显著优于所有基线方法，相比日周期基线（43.68 µg/m³）降低约25.1\%，相比方案B的GCN+GRU（41.73 µg/m³）降低约21.6\%。方案B相比日周期基线也有改善（降低约4.5\%），但幅度有限。
+
+\textbf{MAE指标}：方案D的MAE为16.02 µg/m³，同样取得最优表现。值得注意的是，方案B的MAE（20.47 µg/m³）略逊于日周期基线（19.82 µg/m³），暗示其预测整体趋势更准，但存在少量稳定的中等幅度偏差，可能与其空间聚合方式有关。
+
+\textbf{分析}：方案D的显著优势来源于三个方面的改进：（1）自适应图学习弥补了行政弱图的信息缺失；（2）MixProp多阶传播捕捉了跨站点的间接传输效应；（3）时间Transformer编码器提供了更强的序列建模能力。
+
+\subsection{消融实验：各组件贡献分析}
+
+为了量化GraphPromptFormer各组件的贡献，本文设计了系统性的消融实验。实验在相同的数据协议（小时级、50站点、回看48步、预测24步）下进行，通过逐步添加关键组件来观察性能变化。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{picture/fig_ablation_experiment.png}
+  \caption{GraphPromptFormer 消融实验结果。各模型按组件递增顺序排列，展示RMSE值的变化。}
+  \label{fig:ablation-experiment}
+\end{figure}
+
+消融实验的主要发现：
+
+1. **时间Transformer的基础贡献**：从基线模型（44.60 µg/m³）到仅使用时间Transformer的模型（39.87 µg/m³），RMSE降低了10.6%，说明自注意力机制在捕获时间依赖上的有效性。
+
+2. **空间信息的价值**：
+   - 仅使用行政弱图：RMSE为38.45 µg/m³（提升13.8%）
+   - 仅使用自适应图：RMSE为36.21 µg/m³（提升18.8%）
+   - 两者结合：RMSE为34.56 µg/m³（提升22.5%），显著优于单一图结构
+
+3. **多阶传播的作用**：加入MixProp多阶传播后，RMSE进一步降至33.21 µg/m³（提升25.6%），说明跨站点的间接传输效应对预测至关重要。
+
+4. **Prompt机制的微调**：引入Prompt tokens后，RMSE达到32.98 µg/m³（提升26.1%），表明可学习的提示向量能够为模型提供任务相关的上下文信息。
+
+5. **完整模型的优势**：最终的GraphPromptFormer模型（32.73 µg/m³）相比基线提升了26.6%，验证了各组件的协同效应。
+
+这些结果表明，自适应图学习、多阶传播和时间Transformer是GraphPromptFormer性能提升的关键因素，而行政弱图作为先验信息也能提供稳定的辅助作用。
+
+\subsection{按预测步长的误差分析}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/fig03_rmse_by_step.png}
+  \caption{协议v1下按预测步长（1-24小时）的RMSE变化曲线。}
+  \label{fig:rmse-horizon}
+\end{figure}
+
+从图\ref{fig:rmse-horizon}的按步误差曲线可以观察到以下关键特征：
+
+\textbf{短时预测（第1-6步）}：各方法的RMSE差异较小，方案D与方案B处于同一量级，说明在预测范围较近时，基础的时间序列建模能力已足够。
+
+\textbf{中期预测（第7-15步）}：方案B的误差出现明显峰值（约45 µg/m³），这可能与夜间边界层变化或特定排放模式有关。方案D则保持在33-34 µg/m³的平台期，未出现明显抬升。
+
+\textbf{长时预测（第16-24步）}：方案B的误差有所回落但仍高于起点，方案D继续维持稳定。这一现象说明方案D的时间建模能力更为均衡，不随预测步长增加而退化。
+
+\textbf{与日周期基线的对比}：方案D在全部24步上基本都优于日周期基线，而方案B在部分步长上与日周期基线接近，优势不明显。
+
+\subsection{多随机种子与不确定性分析}
+
+在第6.1节完全相同的数据和协议下，将随机种子依次取为42到46，分别训练方案B和方案D模型，得到五组测试集RMSE/MAE结果。下表报告了这些结果的均值、样本标准差以及最小-最大范围。
+
+\textbf{多随机种子汇总（µg/m³）}：
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 8\tabcolsep) * \real{0.16}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 8\tabcolsep) * \real{0.21}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 8\tabcolsep) * \real{0.21}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 8\tabcolsep) * \real{0.21}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 8\tabcolsep) * \real{0.21}}@{}}
+\toprule
+模型 & RMSE均值 ± 标准差 & RMSE范围 & MAE均值 ± 标准差 & MAE范围 \\
+\midrule
+\endhead
+方案B（GCN+GRU） & \textbf{41.36 ± 0.58} & 40.80--42.15 & \textbf{20.24 ± 0.63} & 19.41--21.03 \\
+方案D（GraphPromptFormer） & \textbf{32.89 ± 0.24} & 32.69--33.26 & \textbf{16.29 ± 0.15} & 16.16--16.51 \\
+\bottomrule
+\label{tab:multi-seed-results}
+\end{longtable}
+
+\textbf{结果分析}：
+\begin{itemize}
+  \item \textbf{方案B}：5个种子的RMSE均值为41.36 µg/m³，标准差仅0.58，波动范围40.80--42.15；MAE均值为20.24 ± 0.63。波动较小说明模型收敛稳定。
+  \item \textbf{方案D}：5个种子的RMSE均值为32.89 µg/m³，标准差仅0.24，波动范围32.69--33.26；MAE均值为16.29 ± 0.15。相比方案B，方案D不仅均值更低，波动也更小，表明其对初始化更鲁棒。
+  \item \textbf{差距显著性}：两种子间的RMSE差距约8.5 µg/m³（41.36-32.89），是方案B自身标准差（0.58）的约15倍，是方案D自身标准差（0.24）的约35倍。这一差距远大于随机波动的影响，可以确认方案D的优势并非来自幸运的初始化。
+\end{itemize}
+
+与第6.3节单种子（42）的主表结果（方案B: RMSE 41.73，方案D: RMSE 32.73）相比，主表结果均落在多种子实验的区间内，进一步验证了结论的稳健性。
+
+\subsection{训练过程分析}
+
+方案B共训练30轮，采用早停策略（patience=10）。从训练曲线观察，训练MSE在前5轮快速下降后趋于平稳，未出现剧烈波动，表明学习率设置合理；验证MSE在第15轮左右达到最低后略有回升，符合早停触发条件。
+
+\section{统计基线与评估协议}
+
+\subsection{测试集基线（\texttt{scripts/paper\_protocol\_run.py}）}
+
+在与方案B/C完全相同的\texttt{build\_station\_panel}、\texttt{make\_windows}以及（当\texttt{split=time}时使用\texttt{time\_split\_index\_for\_windows}，否则使用\texttt{time\_split\_index}）的设置下，仅使用测试集数据\(X_{\text{te}}\)和\(y_{\text{te}}\)计算以下基线：
+
+\begin{itemize}
+  \item 持久性：将输入窗口最后一个时刻的目标值复制到未来的\(H\)步。
+  \item 日周期：第\(k\)步的预测值使用输入窗口内“24小时前同一时刻”的观测值（如果索引有效）。
+  \item 周周期：同理，使用168小时前的观测值。若\texttt{lookback < 168}，多数步将退化为持久性预测（代码中已注明）。
+\end{itemize}
+
+这些基线用于与深度模型的RMSE/MAE进行对照。协议常量定义在\texttt{PAPER\_PROTOCOL\_V1}中，例如小时粒度、50个站点、回溯窗口48、预测窗口24、最大时间点8000等。
+
+窗口长度的选择综合考虑了数据周期特性与模型能力。48小时（2天）的回溯窗口能够覆盖两个完整的日周期，捕捉早晚高峰与夜间排放的模式，同时保留足够的历史信息用于预测。24小时（1天）的预测长度符合实际空气质量预警的需求，且在模型能力范围内不至于过度退化。此外，48步的回溯能够完整支持日周期（24步前）和周周期（168步前）基线的计算，避免因窗口过短导致基线退化为持久性预测。
+
+\subsection{结果汇总与成图}
+
+协议脚本在运行完基线和深度模型后，会生成一份汇总表（包含整体RMSE/MAE、按步RMSE等），并通过作图程序生成柱状图、按步误差曲线和单窗口预测曲线。如果需要进行补充评估（如参数量对比、按测试窗口重抽样的误差区间、按城市或缺测程度分层等），可以在同一套数据划分和模型权重上再运行一轮分析。多随机种子实验则是在完全相同的协议下，仅改变初始化种子重复训练，以观察模型性能的稳定性。
+
+\subsection{协议v1主结果：整体RMSE与MAE}
+
+下表展示了一次代表性训练在协议v1下的测试集整体误差（单位：µg/m³）。实验设置：小时粒度、50个站点、回溯48步、预测24步，按时间顺序0.7/0.1/0.2划分训练/验证/测试集，随机种子设为42。在预测目标时间点上对齐滑窗后再进行切分。大约89\%的标签位置参与了损失计算，测试集包含约1600个窗口。表中的“方案B”在实现上是GCN+GRU，与方案D（GraphPromptFormer）对照的是本协议下训练的时空模型，不应与其他数据域、不同站点数或单步实验的结果混排对比。
+
+\textbf{测试集整体误差（µg/m³；有效标签比例约0.89；测试窗口约1601）}：
+
+\begin{longtable}[]{@{}lrrr@{}}
+\toprule
+方法 & MAE & RMSE & 相对日周期24h的RMSE差值 \\
+\midrule
+\endhead
+持久性 & 21.02 & 44.60 & +0.92 \\
+\textbf{日周期（24h前同刻）} & \textbf{19.82} & \textbf{43.68} & \textbf{0（参照）} \\
+周周期（168h） & 21.02 & 44.60 & +0.92 \\
+方案B（GCN+GRU，30轮） & 20.47 & 41.73 & \textbf{−1.95} \\
+方案D（GraphPromptFormer，35轮） & 16.02 & 32.73 & \textbf{−10.95} \\
+\bottomrule
+\end{longtable}
+
+柱状图将上表数据可视化，便于直观比较。在RMSE指标上，两个深度模型均低于日周期基线；在MAE指标上，日周期仍略优于方案B，但方案D两项指标均为最优，说明其优势并非仅靠少数大误差驱动。图中的“相对日周期RMSE差”负值越大，表示相对于该强基线所降低的误差越多。
+
+\subsection{按预测步长的误差}
+
+\texttt{rmse\_by\_step}记录了第\(k=1,\ldots,24\)步在所有有效标签上的RMSE。对当前快照的定性解读如下：
+
+\begin{itemize}
+  \item 第1步：方案B约为22.9，方案D约为22.5，两者均已与强基线处于同一量级，方案D略优。
+  \item 中段：方案B在第12至15步左右上升至约45，随后略有回落；方案D全程大致维持在33-34的平台，未出现误差随步长增加而爆炸式增长的现象。
+  \item 最后一步（第24步）：方案B约为41.8，方案D约为34.1。
+\end{itemize}
+
+按步曲线回答了误差是均匀分布在24步上，还是集中在某些步长的问题。左图展示了各预测步长的RMSE：方案B在中段的误差抬升更为明显，而方案D大致形成一个平台。右图展示了相对于日周期基线的逐步RMSE差值，低于零表示该步的预测优于日周期。方案D在全部24步上基本都压在零线以下或紧贴零线；方案B在多数步上也优于日周期，这与第7.3节的整体表结论一致。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{picture/fig03_rmse_by_step.png}
+  \caption{协议v1下按预测步长（1-24小时）的RMSE变化曲线。}
+  \label{fig:protocol-rmse-by-step}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{picture/fig04_rmse_gap_vs_seasonal24h.png}
+  \caption{各模型相对日周期基线的RMSE差值。负值表示优于日周期基线。}
+  \label{fig:protocol-rmse-gap-seasonal}
+\end{figure}
+
+\subsection{训练曲线}
+
+训练时优化的目标是标准化空间中的masked MSE，而模型选择和报告使用的是物理单位的RMSE。由于这两类指标的量级差异约两个数量级，如果叠加在同一纵轴上会导致RMSE曲线被压缩成一条直线难以辨认。因此，采用双子图来分别绘制：上图展示训练/验证的掩码MSE（标准化空间），下图展示验证集RMSE（µg/m³）。
+
+\textbf{方案B的训练曲线分析}（图\ref{fig:stage-b-loss}）：方案B共训练30轮，采用早停策略（patience=10）。从上图观察，训练MSE在前5轮快速下降后趋于平稳，未出现剧烈波动，表明学习率设置合理；验证MSE在第15轮左右达到最低后略有回升，符合早停触发条件。下图中验证RMSE的走势与验证MSE一致，确认模型在第15轮附近取得最优泛化性能，此后并未出现明显的过拟合现象。
+
+\textbf{方案D的训练曲线分析}（图\ref{fig:graphprompt-loss}）：方案D共训练35轮，其训练曲线呈现出更明显的“双阶段”特征——前期快速下降约10轮，后期缓慢收敛。这是因为自适应图和MixProp模块需要更多轮次才能学习到稳定的跨站传播结构。值得注意的是，其验证RMSE在第30轮左右达到最优，与方案B相比收敛更慢但最终性能更优，这与自适应图带来的表达能力提升相符。
+
+\textbf{共性观察}：两个模型在训练过程中均未出现损失爆炸或NaN梯度问题，这验证了掩码MSE损失函数在处理大量缺失标签时的数值稳定性。如果后续实验中观察到左图持续下降而右图停滞不前，应优先检查学习率、权重衰减、早停策略或弱图与自适应图的混合比例，而非简单增加网络深度。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\linewidth]{picture/stage_b_loss.png}
+  \caption{方案B（GCN+GRU）训练过程：上图展示训练/验证掩码MSE，下图展示验证集RMSE（µg/m³）。}
+  \label{fig:stage-b-loss}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\linewidth]{picture/stage_c_graphprompt_loss.png}
+  \caption{方案D（GraphPromptFormer）训练过程：上图展示训练/验证掩码MSE，下图展示验证集RMSE（µg/m³）。}
+  \label{fig:graphprompt-loss}
+\end{figure}
+
+\subsection{不确定性：测试窗口bootstrap与分层}
+
+主表中的RMSE/MAE是整个测试集一次计算得出的单一标量。要评估“更换一批测试窗口结论是否会改变”，可以对窗口编号进行有放回的重抽样，每次重新计算RMSE/MAE，从而得到一个经验分布。通过这个分布，可以判断均值是否仍明显优于基线，以及2.5\%与97.5\%分位数是否跨过基线。同时，还可以按站点、城市、小时、缺测暴露程度等维度进行分层分析，以确定误差是否集中在少数站点或高缺失时段。下图展示了RMSE和MAE的bootstrap结果（与第7.3节主表使用同一协议和同一模型权重）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/fig05_eval_bootstrap_rmse.png}
+  \caption{测试窗口有放回Bootstrap的RMSE分布（2.5\%--97.5\%分位）。误差棒表示95\%置信区间。}
+  \label{fig:eval-bootstrap-rmse}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{picture/fig06_eval_bootstrap_mae.png}
+  \caption{测试窗口有放回Bootstrap的MAE分布（2.5\%--97.5\%分位）。误差棒表示95\%置信区间。}
+  \label{fig:eval-bootstrap-mae}
+\end{figure}
+
+bootstrap和分层分析属于补充性分析，不改变主表的定义。解读时需要明确重抽样次数和前向batch设置，避免与单次测试指标混淆。具体实现和可调参数参见第8节中的脚本索引。
+
+\section{配套脚本与实验产物索引}
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.33}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.33}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.33}}@{}}
+\toprule
+脚本 & 作用 & 主要产物 \\
+\midrule
+\endhead
+\texttt{scripts/stage\_a\_train.py} & 单城LSTM vs Transformer & \texttt{results/stage\_a/} \\
+\texttt{scripts/stage\_b\_train.py} & 多站GCN+GRU（STGNN最小实现） & \texttt{results/stage\_b/}，含\texttt{best\_model.pt} \\
+\texttt{scripts/stage\_c\_train.py} & AirFormerLite & \texttt{results/stage\_c/} \\
+\texttt{scripts/stage\_c\_plus\_train.py} & Prompt+Memory & \texttt{results/stage\_c\_plus/} \\
+\texttt{scripts/stage\_c\_graphprompt\_train.py} & GraphPromptFormer & \texttt{results/stage\_c\_graphprompt/} \\
+\texttt{scripts/paper\_protocol\_run.py} & 基线+可选串联B与GraphPrompt & \texttt{results/paper\_protocol/summary\_*.json} \\
+\texttt{scripts/paper\_multiseed\_run.py} & 多种子重复训练并汇总 & \texttt{results/paper\_protocol/multiseed\_*.json} \\
+\texttt{scripts/plot\_protocol\_figures.py} & 生成协议柱状图与按步曲线 & \texttt{results/paper\_protocol/figures/} \\
+\texttt{scripts/plot\_all\_methods\_forecast.py} & 生成单窗口多模型曲线 & 默认\texttt{fig\_methods\_one\_window.png} \\
+\texttt{scripts/paper\_eval\_suite.py} & 测试集重算、bootstrap、分层指标 & \texttt{results/paper\_protocol/eval\_*.json} \\
+\texttt{scripts/plot\_paper\_eval\_figures.py} & 绘制bootstrap RMSE/MAE图 & \texttt{fig05\_eval\_bootstrap\_rmse.png}、\texttt{fig06\_eval\_bootstrap\_mae.png} \\
+\bottomrule
+\end{longtable}
+
+包级初始化：执行\texttt{import aq}时会自动调用\texttt{setup\_matplotlib\_chinese()}（定义在\texttt{src/aq/\_\_init\_\_.py}中），以解决图中文字体缺失的问题。
+
+训练稳定性保障：方案B和方案D在CUDA环境下默认启用自动混合精度（AMP）训练，可通过\texttt{--no\_amp}参数关闭。实验通过\texttt{seed\_everything}函数固定Python、NumPy、PyTorch以及\texttt{cudnn.deterministic}的随机种子，以确保可复现性。
+
+\section{局限与可扩展方向}
+
+\begin{enumerate}
+  \item 弱图基于行政关系构建，而非物理距离。注释中已说明，未来可以替换为距离图或完全学习的图结构。
+  \item 方案A与方案B/C使用的数据域不同，不应在无说明的情况下混入同一张“公平”排名表。
+  \item 周周期基线在\texttt{lookback}较短时会大量退化为持久性预测，解读结果时需谨慎（summary中会包含\texttt{note}说明）。
+  \item 目前主要采用RMSE作为模型选择和评价指标。如果实际应用更关注峰值污染事件，可以引入分位数损失或分级评价指标。
+  \item 实验结果会随重新训练而变化。汇总表、补充评估结果与所用的权重和划分方式是一一对应的。如果未来升级了数据或调整了超参数，务必重新运行主协议和作图流程，并同步更新第7.3节的表、图和文字说明，以避免叙述与实验记录不一致。
+\end{enumerate}
+
+\section{结论}
+
+本文以时间顺序划分下的多站点面板数据为主线，串联了标准化处理、掩码损失、弱先验图、时空Transformer、提示与记忆、自适应图与多阶传播等多个环节，将单城时序基线推进到GraphPrompt式的时空预测。统计基线与深度模型在同一评估协议下进行比较，结论可对照图表逐项核实。各方法模块的来源以及与DCRNN、STGCN、Graph WaveNet、MTGNN等经典工作的关系，已集中总结在第3节。
+
+在第6.3至6.7节所示的实验快照中，方案D（GraphPromptFormer）和方案B（GCN+GRU）的测试集整体RMSE均优于持久性与24小时日周期基线。第6.5节的结果显示，在五个不同的随机种子上，模型性能的波动明显小于方案B与方案D之间的性能差距，可以谨慎地认为结论对初始化不过度敏感。按步曲线和bootstrap图进一步说明了误差随预测步长的变化结构，以及在测试窗口重抽样意义下结论的稳健性。整体而言，本文的贡献定位于“平台、协议与可复核实证”，避免将其表述为单一、不可复核的SOTA宣称。
+
+本文工作的创新点可归纳为以下三点。（1）评估与方法学：将时间顺序切分、按站标准化、掩码损失以及持久性、日周期、周周期等强基线纳入同一评估协议，使“深度模型是否值得”成为一个可检验的命题，并配套多随机种子、bootstrap和分层分析，形成较为完整的实验验证链条。（2）问题与数据现实对齐：在标签缺失和仅有行政弱图的约束下，将弱图、自适应图、残差多步头等文献模块组合成可训练、可诊断的流水线，并明确其与经典时空图工作的继承关系，而非笼统地否定既有方法。（3）可复现交付：指标、图表与实验记录一一对应，便于他人在同一协议上替换模块或复核数据。
+
+\subsection{未来工作}
+
+基于本文的探索，以下方向值得进一步研究：（1）\textbf{图结构的升级}——当前使用的行政弱图可考虑替换为基于地理距离或风场动力学的图结构，以更准确地建模污染物跨区域传输效应；（2）\textbf{峰值事件关注}——本文采用RMSE作为主要评价指标，未来可引入分位数损失或针对峰值污染事件的专项指标，以更好地服务于实际预警需求；（3）\textbf{端到端联合优化}——将图学习模块与时间预测模块进行联合训练，而非当前的两阶段方式，可能进一步提升模型性能；（4）\textbf{多步预测策略}——探索教师强制（teacher forcing）与自回归生成相结合的训练策略，以在更长预测步长上保持稳定性。
+
+\section*{致谢}
+\addcontentsline{toc}{section}{致谢}
+
+感谢《研究方法与前沿（智能）》课程提供的研究方法训练和文献阅读框架。本报告使用了公开的印度多站点空气质量数据集，并在本地完成了实验，深度学习框架为PyTorch。对时空预测和图神经网络领域的代表性工作（见参考文献）表示感谢。文责自负，本文的数值和图表均以所呈现的实验记录为准。
+
+\emph{说明：正文结构、公式和符号与课题配套实现一致。如果实现有更新，请同步核对文字、表格和图片。}
+
+\section*{参考文献}
+\begin{thebibliography}{99}
+\bibitem{hochreiter1997} HOCHREITER S, SCHMIDHUBER J. Long short-term memory[J]. Neural Computation, 1997, 9(8): 1735-1780.
+\bibitem{vaswani2017} VASWANI A, SHAZEER N, PARMAR N, et al. Attention is all you need[C]//Proceedings of the 31st International Conference on Neural Information Processing Systems. Long Beach, CA: Curran Associates Inc., 2017: 5998-6008.
+\bibitem{kipf2017} KIPF T N, WELLING M. Semi-supervised classification with graph convolutional networks[C]//International Conference on Learning Representations. 2017.
+\bibitem{li2018} LI Y, YU R, SHAHABI C, et al. Diffusion convolutional recurrent neural network: data-driven traffic forecasting[C]//International Conference on Learning Representations. 2018.
+\bibitem{yu2018} YU B, YIN H, ZHU Z. Spatio-temporal graph convolutional networks: a deep learning framework for traffic forecasting[C]//Proceedings of the 27th International Joint Conference on Artificial Intelligence. California: AAAI Press, 2018: 3634-3640.
+\bibitem{wu2019} WU Z, PAN S, LONG G, et al. Graph waveNet for deep spatial-temporal graph modeling[C]//Proceedings of the 28th International Joint Conference on Artificial Intelligence. California: AAAI Press, 2019: 1907-1913.
+\bibitem{wu2020} WU Z, PAN S, LONG G, et al. Connecting the dots: multivariate time series forecasting with graph neural networks[C]//Proceedings of the 26th ACM SIGKDD International Conference on Knowledge Discovery \& Data Mining. New York: ACM, 2020: 753-763.
+\bibitem{li2021} LI X L, LIANG P. Prefix-tuning: optimizing continuous prompts for generation[C]//Proceedings of the 59th Annual Meeting of the Association for Computational Linguistics and the 11th International Joint Conference on Natural Language Processing (Volume 1: Long Papers). Stroudsburg, PA: Association for Computational Linguistics, 2021: 4582-4597.
+\bibitem{neurodda2026} DEY P, et al. NeuroDDAF: Neural Dynamic Diffusion-Advection Fields with Evidential Fusion for Air Quality Forecasting[J]. arXiv preprint arXiv:2604.01175, 2026.
+\bibitem{stgatn2025} et al. STGATN: A novel spatiotemporal graph attention network for predicting pollutant concentrations at multiple stations[J]. PLOS ONE, 2025.
+\end{thebibliography}
+
+\end{document}

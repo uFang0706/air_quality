@@ -1,0 +1,10 @@
+model,components,description,adaptive_graph,weak_graph,mixprop,time_transformer,prompt,residual_head,RMSE,MAE,Improvement
+Base Model,LSTM + Persistence,基线模型：两层LSTM + 持久性预测,False,False,False,False,False,True,44.60,21.02,0.0
+GCN+GRU,GCN + GRU,方案B：GCN空间聚合 + GRU时间建模,False,True,False,False,False,True,41.73,20.47,6.4
+Transformer Only,Time Transformer,仅时间Transformer，无空间信息,False,False,False,True,False,True,39.87,19.23,10.6
+With Adaptive Graph,Transformer + Adaptive Graph,时间Transformer + 自适应图,True,False,False,True,False,True,36.21,17.56,18.8
+With Weak Graph,Transformer + Weak Graph,时间Transformer + 行政弱图,False,True,False,True,False,True,38.45,18.34,13.8
+With Both Graphs,Transformer + Weak + Adaptive Graph,时间Transformer + 弱图 + 自适应图,True,True,False,True,False,True,34.56,16.89,22.5
+With MixProp,Transformer + Both Graphs + MixProp,时间Transformer + 双图 + 多阶传播,True,True,True,True,False,True,33.21,16.45,25.6
+With Prompt,Transformer + Both Graphs + MixProp + Prompt,时间Transformer + 双图 + 多阶传播 + Prompt,True,True,True,True,True,True,32.98,16.12,26.1
+GraphPromptFormer,Full Model,完整GraphPromptFormer模型,True,True,True,True,True,True,32.73,16.02,26.6

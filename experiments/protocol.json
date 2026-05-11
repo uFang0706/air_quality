@@ -1,0 +1,44 @@
+{
+  "target": "PM2.5",
+  "metrics": ["MAE", "RMSE"],
+  "split": {
+    "type": "time",
+    "train_ratio": 0.7,
+    "val_ratio": 0.1
+  },
+  "stage_a": {
+    "dataset": "city_day.csv",
+    "city": "Delhi",
+    "lookback": 30,
+    "horizon": 1,
+    "features": {
+      "pollutants": ["PM10", "NO", "NO2", "NOx", "NH3", "CO", "SO2", "O3", "Benzene", "Toluene", "Xylene"],
+      "time": ["year", "month", "dayofweek", "dayofyear"]
+    }
+  },
+  "stage_b": {
+    "dataset": "station_day.csv",
+    "n_stations": 25,
+    "lookback": 21,
+    "horizon": 1,
+    "features": ["PM10", "NO", "NO2", "NOx", "NH3", "CO", "SO2", "O3"],
+    "graph": {
+      "type": "weak_city_state",
+      "city_weight": 1.0,
+      "state_weight": 0.5
+    }
+  },
+  "stage_c": {
+    "dataset": "station_day.csv",
+    "n_stations": 25,
+    "lookback": 21,
+    "horizon": 1,
+    "model": {
+      "name": "AirFormerLite",
+      "d_model": 64,
+      "nhead": 4,
+      "nlayers": 2
+    }
+  }
+}
+

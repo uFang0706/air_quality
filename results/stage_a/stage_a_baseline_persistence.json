@@ -1,0 +1,16 @@
+{
+  "config": {
+    "city": "Delhi",
+    "target": "PM2.5",
+    "lookback": 30,
+    "horizon": 1,
+    "train_ratio": 0.7,
+    "val_ratio": 0.1,
+    "seed": 42
+  },
+  "baseline": "persistence_last",
+  "metrics": {
+    "mae": 23.59098484848485,
+    "rmse": 40.65659292454697
+  }
+}

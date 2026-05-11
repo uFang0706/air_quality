@@ -1,0 +1,5 @@
+# 在项目根目录下运行脚本或 notebook 时，Matplotlib 会读取本文件。
+# 与 aq.plotting.setup_matplotlib_chinese 互补：优先列表 + 注册字体文件由代码完成。
+font.family: sans-serif
+font.sans-serif: Microsoft YaHei, SimHei, SimSun, Arial Unicode MS, Noto Sans CJK SC, WenQuanYi Zen Hei, DejaVu Sans
+axes.unicode_minus: False

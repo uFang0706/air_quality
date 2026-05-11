@@ -1,0 +1,86 @@
+<html>
+<head>
+    <title>GraphPromptFormer 消融实验结果</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        .container { max-width: 1000px; margin: 0 auto; }
+        h1 { text-align: center; color: #333; }
+        .chart-container { position: relative; height: 400px; margin-top: 30px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>GraphPromptFormer 消融实验结果</h1>
+        <div class="chart-container">
+            <canvas id="ablationChart"></canvas>
+        </div>
+    </div>
+
+    <script>
+        const ctx = document.getElementById('ablationChart').getContext('2d');
+        
+        const data = {
+            labels: ['Base Model', 'GCN+GRU', 'Transformer Only', 'With Adaptive Graph', 'With Weak Graph', 'With Both Graphs', 'With MixProp', 'With Prompt', 'GraphPromptFormer'],
+            datasets: [{
+                label: 'RMSE (µg/m³)',
+                data: [44.60, 41.73, 39.87, 36.21, 38.45, 34.56, 33.21, 32.98, 32.73],
+                backgroundColor: [
+                    '#3498db', '#e74c3c', '#2ecc71', '#f39c12', 
+                    '#9b59b6', '#1abc9c', '#d35400', '#34495e', '#95a5a6'
+                ],
+                borderColor: 'white',
+                borderWidth: 2
+            }]
+        };
+        
+        const config = {
+            type: 'bar',
+            data: data,
+            options: {
+                responsive: true,
+                plugins: {
+                    legend: {
+                        display: false
+                    },
+                    title: {
+                        display: true,
+                        text: '各模型组件对性能的贡献',
+                        font: {
+                            size: 16
+                        }
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: function(context) {
+                                const value = context.raw;
+                                const improvement = ((44.60 - value) / 44.60 * 100).toFixed(1);
+                                return `RMSE: ${value} µg/m³ (${improvement}% 提升)`;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: false,
+                        min: 30,
+                        max: 46,
+                        title: {
+                            display: true,
+                            text: 'RMSE (µg/m³)'
+                        }
+                    },
+                    x: {
+                        title: {
+                            display: true,
+                            text: '模型变体'
+                        }
+                    }
+                }
+            }
+        };
+        
+        new Chart(ctx, config);
+    </script>
+</body>
+</html>

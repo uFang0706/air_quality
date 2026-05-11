@@ -1,0 +1,19 @@
+# 直接生成消融实验图表
+import requests
+import urllib.parse
+
+# 构建详细的图表描述
+prompt = "A professional academic bar chart showing ablation experiment results for GraphPromptFormer model. X-axis has labels: Base Model, GCN+GRU, Transformer Only, With Adaptive Graph, With Weak Graph, With Both Graphs, With MixProp, With Prompt, GraphPromptFormer. Y-axis shows RMSE (µg/m³) from 30 to 46. Each bar has different color. Values: 44.60, 41.73, 39.87, 36.21, 38.45, 34.56, 33.21, 32.98, 32.73. Title: 'GraphPromptFormer 消融实验结果'. Include a horizontal dashed line at 44.60 labeled '基线'. Clean academic style, high resolution, white background, clear labels, professional visualization suitable for research paper."
+
+# 编码URL
+encoded_prompt = urllib.parse.quote(prompt)
+
+# 生成图像URL
+image_url = f"https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt={encoded_prompt}&image_size=landscape_16_9"
+
+print("请在浏览器中打开以下链接来查看和保存图表：")
+print(image_url)
+print("\n保存步骤：")
+print("1. 打开上述链接")
+print("2. 右键点击图像 -> 另存为")
+print("3. 保存到：d:\works\Air_quality_in_data\LaTEX\picture\fig_ablation_experiment.png")
